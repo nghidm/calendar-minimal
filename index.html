@@ -206,8 +206,8 @@ async function sync(){
   try{
     if(!cals.length){
       cals=await pages('list_calendars',{},'items');
-      // First visit: hide calendars named only by an email address (usually other people's).
-      if(!shown)shown=cals.filter(c=>!c.summary.includes('@')).map(c=>c.id);
+      // Hide email-named shared calendars by default, but always include the owner's primary calendar.
+      if(!shown)shown=cals.filter(c=>c.primary||!c.summary.includes('@')).map(c=>c.id);
     }
     const on=cals.filter(c=>shown.includes(c.id));
     const res=await Promise.allSettled(on.map(async c=>{
