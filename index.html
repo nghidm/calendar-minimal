@@ -100,10 +100,13 @@ function calendarBody(args){
     body.start={date:String(args.startTime).slice(0,10)};
     body.end={date:String(args.endTime).slice(0,10)};
   }else{
-    const timed=t=>({
-      dateTime:t.includes('Z')||/[+-]\d\d:\d\d$/.test(t)?t:new Date(t+'Z').toISOString(),
-      timeZone:args.timeZone||'Asia/Ho_Chi_Minh'
-    });
+    const timed=t=>{
+      const hasZone=t.includes('Z')||/[+-]\d\d:\d\d$/.test(t);
+      return {
+        dateTime:hasZone?t:new Date(Date.parse(t+'Z')-TZ).toISOString(),
+        timeZone:args.timeZone||'Asia/Ho_Chi_Minh'
+      };
+    };
     body.start=timed(String(args.startTime).replace(/Z$/,''));
     body.end=timed(String(args.endTime).replace(/Z$/,''));
   }
@@ -198,7 +201,7 @@ function range(){
 async function sync(){
   if(!accessToken){$('status').textContent='Sign in to Google Calendar with the ⟳ button.';$('sync').textContent='Sign in';return}
   $('sync').textContent='⟳';
-  const mine=++seq,[a,b]=range(),iso=t=>new Date(t).toISOString().slice(0,19);
+  const mine=++seq,[a,b]=range(),iso=t=>new Date(t-TZ).toISOString();
   $('status').textContent='Updating…';
   try{
     if(!cals.length){
@@ -225,7 +228,7 @@ async function sync(){
     render();score();
   }catch(err){
     if(mine!==seq)return;
-    $('status').textContent=`Couldn't load Google Calendar (${err.code||err.message}). Check that it's connected and allowed, then tap ⟳.`;
+    $('status').textContent=`Couldn't load Google Calendar: ${err.message} (${err.code||'error'}). Check that it's connected and allowed, then tap ⟳.`;
     if(/denied|declined|not_connected|auth/i.test(err.code||'')){events=[];render()}
   }
 }
