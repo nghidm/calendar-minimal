@@ -197,7 +197,7 @@ async function sync(){
   $('status').textContent='Updating…';
   try{
     if(!cals.length){
-      cals=await pages('list_calendars',{},'calendars');
+      cals=await pages('list_calendars',{},'items');
       // First visit: hide calendars named only by an email address (usually other people's).
       if(!shown)shown=cals.filter(c=>!c.summary.includes('@')).map(c=>c.id);
     }
