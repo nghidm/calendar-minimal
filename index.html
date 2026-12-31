@@ -829,6 +829,8 @@ render();
 @media(max-width:799px){.split,.fin{grid-template-columns:1fr}}
 </style>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.5.0/dist/purify.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mammoth@1.13.1/mammoth.browser.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/docx@9.23.0/dist/index.iife.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js"></script>
 <script>
@@ -1147,6 +1149,9 @@ header{flex-wrap:wrap}#todo{flex:0 0 300px}#todo>button{margin-bottom:10px}
 .filetoc:empty{display:none}.filecontent:has(.filetoc:empty){grid-template-columns:minmax(0,1fr)}
 .filetoc h4{margin:2px 0 8px}.filetoc p{font-size:12px;color:var(--mut)}
 .filetoc .tocitem{display:block;width:100%;height:auto!important;min-height:0!important;text-align:left;border:0!important;border-radius:4px!important;padding:5px 4px 5px calc(4px + var(--depth)*12px)!important;font-size:12px!important;white-space:normal}
+.wordtools{display:flex;gap:4px;align-items:center}.wordtools button{margin:0!important;min-width:30px!important}.wordtools select{font:13px var(--sans);padding:4px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
+.worddoc{align-self:stretch;max-width:900px;min-height:100%;margin:0 auto;padding:32px 42px;background:#fff;color:#111;box-shadow:0 2px 8px #0002;font:16px/1.55 Arial,sans-serif}
+.worddoc[contenteditable=true]{outline:2px solid var(--acc);cursor:text}.worddoc table{min-width:0;border-collapse:collapse;width:100%}.worddoc td,.worddoc th{border:1px solid #aaa;padding:6px}
 .filedoc{display:flex;flex-direction:column;align-items:center;gap:12px;background:#ddd}
 .filedoc .pdfpage{display:block;max-width:none;margin:0 auto;background:#fff;box-shadow:0 2px 8px #0003}
 .filedoc .filemedia{display:block;max-width:none;width:100%;height:auto;object-fit:contain}
@@ -1184,6 +1189,25 @@ async function readFile(id){
     request.onerror=()=>reject(request.error||new Error('Saved file could not be read'));
   });
 }
+async function readFileEdit(id){
+  const db=await fileDb;
+  return new Promise((resolve,reject)=>{
+    const request=db.transaction('files').objectStore('files').get(id);
+    request.onsuccess=()=>resolve(request.result?.editedHtml||'');
+    request.onerror=()=>reject(request.error||new Error('Saved document edits could not be read'));
+  });
+}
+async function saveFileEdit(id,editedHtml){
+  const db=await fileDb;
+  await new Promise((resolve,reject)=>{
+    const tx=db.transaction('files','readwrite'),store=tx.objectStore('files'),request=store.get(id);
+    request.onsuccess=()=>{
+      if(!request.result){tx.abort();return}
+      store.put({...request.result,editedHtml});
+    };
+    tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error||new Error('Document edits could not be saved'));tx.onabort=()=>reject(tx.error||new Error('Original file was not found in this browser'));
+  });
+}
 async function removeFile(id){
   const db=await fileDb;
   await new Promise((resolve,reject)=>{
@@ -1195,10 +1219,77 @@ async function removeFile(id){
 // Files preview inline below their links; PDFs also expose page navigation and outline.
 let currentFile=null;
 function showFile(m){currentFile=m;paint()}
-function fileViewer(m){
+function wordHtmlToBlob(html){
+  if(!window.docx)throw new Error('Word export could not load');
+  const {Document,Paragraph,TextRun,Table,TableRow,TableCell,HeadingLevel,Packer}=docx;
+  const root=document.createElement('div');root.innerHTML=clean(html);
+  const inline=(node,style={})=>{
+    if(node.nodeType===Node.TEXT_NODE)return node.nodeValue?[new TextRun({text:node.nodeValue,...style})]:[];
+    if(node.nodeType!==Node.ELEMENT_NODE)return [];
+    const tag=node.tagName.toLowerCase(),next={...style};
+    if(['b','strong'].includes(tag))next.bold=true;
+    if(['i','em'].includes(tag))next.italics=true;
+    if(tag==='u')next.underline={};
+    if(tag==='s'||tag==='del')next.strike=true;
+    if(tag==='a')next.underline={};
+    const children=[...node.childNodes].flatMap(child=>inline(child,next));
+    return children.length?children:tag==='img'&&node.alt?[new TextRun({text:'['+node.alt+']',...style})]:[];
+  };
+  const paragraph=(node,options={})=>new Paragraph({children:inline(node),...options});
+  const blocks=[];
+  for(const node of root.children){
+    const tag=node.tagName.toLowerCase();
+    if(tag==='table'){
+      const rows=[...node.rows].map(row=>new TableRow({children:[...row.cells].map(cell=>new TableCell({children:[paragraph(cell)]}))}));
+      if(rows.length)blocks.push(new Table({rows}));
+    }else if(tag==='ul'||tag==='ol'){
+      [...node.querySelectorAll(':scope > li')].forEach(li=>blocks.push(new Paragraph({children:[new TextRun({text:'• ' }),...inline(li)]})));
+    }else{
+      const heading={h1:HeadingLevel.HEADING_1,h2:HeadingLevel.HEADING_2,h3:HeadingLevel.HEADING_3,h4:HeadingLevel.HEADING_4,h5:HeadingLevel.HEADING_5,h6:HeadingLevel.HEADING_6}[tag];
+      if(tag==='blockquote')blocks.push(new Paragraph({children:inline(node),indent:{left:360}}));
+      else if(tag==='pre')blocks.push(new Paragraph({children:[new TextRun({text:node.textContent,font:'Courier New'})]}));
+      else if(tag==='li')blocks.push(new Paragraph({children:[new TextRun({text:'• '}),...inline(node)]}));
+      else blocks.push(paragraph(node,heading?{heading}:{}));
+    }
+  }
+  if(!blocks.length)blocks.push(new Paragraph({children:[]}));
+  return Packer.toBlob(new Document({sections:[{children:blocks}]}));
+}
+function fileViewer(m,keep){
+  const isWord=/\.docx$/i.test(m.n||'')||m.ct==='application/vnd.openxmlformats-officedocument.wordprocessingml.document';
   const box=el('section','fileviewer'),toolbar=el('div','filetools'),content=el('div','filecontent'),toc=el('aside','filetoc'),doc=el('div','filedoc'),status=el('span',0,'Opening…');
   let zoom=1,pdf=null,pages=[],baseScale=1;
   const pageLabel=el('span',0,'');
+  const edit=btn('Edit document',()=>{if(wordEditor)wordEditor.contentEditable='true';edit.hidden=true;save.hidden=cancel.hidden=false;format.hidden=false});
+  const save=btn('Save edits',async()=>{
+    if(!wordEditor)return;
+    save.disabled=true;
+    try{
+      const html=clean(wordEditor.innerHTML);
+      if(m.store==='local')await saveFileEdit(m.a,html);
+      else{m.editedHtml=html;if(keep)keep()}
+      wordEditor.innerHTML=html;wordEditor.contentEditable='false';edit.hidden=false;save.hidden=cancel.hidden=true;format.hidden=true;status.textContent='Saved in this browser';
+    }catch(error){status.textContent='Could not save: '+error.message}
+    finally{save.disabled=false}
+  });
+  const cancel=btn('Cancel edit',()=>{if(!wordEditor)return;wordEditor.innerHTML=wordHtml;wordEditor.contentEditable='false';edit.hidden=false;save.hidden=cancel.hidden=true;format.hidden=true});
+  const format=el('div','wordtools');
+  [['B','bold'],['I','italic'],['U','underline']].forEach(([label,command])=>{
+    const control=btn(label,()=>{wordEditor?.focus();document.execCommand(command);wordEditor?.focus()});
+    control.onmousedown=event=>event.preventDefault();format.append(control);
+  });
+  const heading=el('select');heading.setAttribute('aria-label','Text style');
+  [['p','Paragraph'],['h1','Heading 1'],['h2','Heading 2'],['h3','Heading 3']].forEach(([value,label])=>{const option=el('option',0,label);option.value=value;heading.append(option)});
+  heading.onchange=()=>{wordEditor?.focus();document.execCommand('formatBlock',false,heading.value);wordEditor?.focus()};format.append(heading);format.hidden=true;
+  const download=btn('Download .docx',async()=>{
+    if(!wordEditor)return;
+    try{
+      const blob=await wordHtmlToBlob(wordEditor.innerHTML),url=URL.createObjectURL(blob),a=el('a');
+      a.href=url;a.download=(m.n||'document').replace(/\.docx$/i,'')+' edited.docx';a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);
+    }catch(error){status.textContent='Could not create Word file: '+error.message}
+  });
+  edit.hidden=save.hidden=cancel.hidden=download.hidden=true;
+  let wordEditor=null,wordHtml='';
   const close=btn('Close preview',()=>{currentFile=null;paint()});
   const full=btn('Full screen',async()=>{
     try{
@@ -1234,7 +1325,7 @@ function fileViewer(m){
     if(pdf)redraw();
     else{const media=doc.querySelector('.filemedia');if(media){if(media.tagName==='IMG')media.style.width=(100*zoom)+'%';else media.style.fontSize=(16*zoom)+'px'}}
   };
-  toolbar.append(el('strong',0,m.n||'Document'),btn('−',()=>zoomBy(-.1)),el('span',0,'Zoom'),btn('+',()=>zoomBy(.1)),pageLabel,full,close,status);
+  toolbar.append(el('strong',0,m.n||'Document'),btn('−',()=>zoomBy(-.1)),el('span',0,'Zoom'),btn('+',()=>zoomBy(.1)),pageLabel,edit,save,cancel,download,full,close,status,format);
   content.append(toc,doc);box.append(toolbar,content);
   doc.addEventListener('scroll',updatePage);
   box.onfullscreenchange=()=>{if(document.fullscreenElement===box)full.textContent='Exit full screen';else if(!box.classList.contains('filefull'))full.textContent='Full screen';if(pdf)redraw()};
@@ -1243,6 +1334,24 @@ function fileViewer(m){
     status.textContent='';
     if((m.ct||'').startsWith('image/')){
       const image=el('img','filemedia');image.src=URL.createObjectURL(file);image.alt=m.n||'Uploaded image';doc.append(image);
+    }else if(isWord){
+      if(!window.mammoth)throw new Error('Word import could not load');
+      const stored=m.store==='local'?await readFileEdit(m.a):m.editedHtml||'';
+      const result=stored?null:await mammoth.convertToHtml({arrayBuffer:await file.arrayBuffer()});
+      wordHtml=clean(stored||result.value);
+      wordEditor=el('article','worddoc');wordEditor.innerHTML=wordHtml;wordEditor.contentEditable='false';doc.append(wordEditor);
+      edit.hidden=download.hidden=false;
+      pageLabel.textContent='Word document';
+      const headings=[...wordEditor.querySelectorAll('h1,h2,h3')];
+      if(headings.length){
+        toc.append(el('h4',0,'Contents'));
+        headings.forEach((node,index)=>{
+          node.id='word-heading-'+index;
+          const item=btn(node.textContent||'Untitled section',()=>node.scrollIntoView({behavior:'smooth',block:'start'}));
+          item.classList.add('tocitem');item.style.setProperty('--depth',Number(node.tagName.slice(1))-1);toc.append(item);
+        });
+      }else toc.append(el('p',0,'No headings found in this Word document.'));
+      if(result?.messages?.length)status.textContent=`Imported with ${result.messages.length} formatting notice(s).`;
     }else if((m.ct||'').includes('pdf')){
       pdf=await pdfjsLib.getDocument({data:await file.arrayBuffer(),isEvalSupported:false}).promise;
       pageLabel.textContent=`Page 1 of ${pdf.numPages}`;
@@ -1273,10 +1382,10 @@ links=(list,keep)=>{
   const section=el('section','filelinks');section.append(...list.map((m,k)=>{const l=el('div','item'),ok=/^https:\/\//.test(m.u)||m.a;
     if(ok&&m.n&&!m.edit){let a;if(m.a)a=btn('📄 '+m.n,()=>showFile(m));else{a=el('a',0,m.n+' ↗');a.href=m.u;a.target='_blank';a.rel='noopener'}l.append(a,btn('✎',()=>{m.edit=true;paint()}))}
     else{l.append(input(m.n,v=>{m.n=v;keep()},'text','Name'));if(!m.a)l.append(input(m.u,v=>{m.u=v;keep()},'url','https://link'));l.append(btn('Done',()=>{m.edit=false;document.activeElement.blur();again()}));
-      {const f=el('input');f.type='file';f.accept='.pdf,.csv,.txt,.md,image/*';f.setAttribute('aria-label','Upload a PDF, image, CSV, or text file');f.onchange=async()=>{const file=f.files[0];if(!file)return;try{if(assets){const r=await assets.upload(file);m.a=r.id;m.ct=r.contentType;m.store='hosted'}else{m.a=await storeFile(file);m.ct=file.type||'application/octet-stream';m.store='local'}m.n=m.n||file.name;m.edit=false;f.blur();again()}catch(e){alertLine('Upload failed: '+e.message)}};l.append(f)}}
+      {const f=el('input');f.type='file';f.accept='.pdf,.csv,.txt,.md,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,image/*';f.setAttribute('aria-label','Upload a PDF, Word document, image, CSV, or text file');f.onchange=async()=>{const file=f.files[0];if(!file)return;try{if(assets){const r=await assets.upload(file);m.a=r.id;m.ct=r.contentType;m.store='hosted'}else{m.a=await storeFile(file);m.ct=file.type||'application/octet-stream';m.store='local'}m.n=m.n||file.name;m.edit=false;f.blur();again()}catch(e){alertLine('Upload failed: '+e.message)}};l.append(f)}}
     l.append(xbtn(()=>{if(currentFile===m)currentFile=null;if(m.store==='local')removeFile(m.a).catch(e=>alertLine('File could not be removed: '+e.message));list.splice(k,1);again()}));return l}));
-  section.append(btn('+ Link or file',()=>{list.push({n:'',u:''});again()}),el('p',0,'Files are saved in this browser only. Supported: PDF, images, CSV, and text. For Word, PowerPoint, or Excel, paste a Google Drive link.'));
-  if(currentFile&&list.includes(currentFile))section.append(fileViewer(currentFile));
+  section.append(btn('+ Link or file',()=>{list.push({n:'',u:''});again()}),el('p',0,'Files are saved in this browser only. Supported: Word .docx, PDF, images, CSV, and text. Word edits are saved in this browser; use Download .docx to export. For Google Docs, open it in Google Docs and download as .docx first.'));
+  if(currentFile&&list.includes(currentFile))section.append(fileViewer(currentFile,keep));
   return [section];
 };
 // rich editor for both Minutes and Note
