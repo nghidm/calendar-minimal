@@ -106,19 +106,21 @@ function calendarBody(args){
   if(args.location!==undefined)body.location=args.location;
   if(args.description!==undefined)body.description=args.description;
   if(args.recurrenceData)body.recurrence=args.recurrenceData;
-  if(args.allDay){
-    body.start={date:String(args.startTime).slice(0,10)};
-    body.end={date:String(args.endTime).slice(0,10)};
-  }else{
-    const timed=t=>{
-      const hasZone=t.includes('Z')||/[+-]\d\d:\d\d$/.test(t);
-      return {
-        dateTime:hasZone?t:new Date(Date.parse(t+'Z')-TZ).toISOString(),
-        timeZone:args.timeZone||'Asia/Ho_Chi_Minh'
+  if(args.startTime!==undefined&&args.endTime!==undefined){
+    if(args.allDay){
+      body.start={date:String(args.startTime).slice(0,10)};
+      body.end={date:String(args.endTime).slice(0,10)};
+    }else{
+      const timed=t=>{
+        const hasZone=t.includes('Z')||/[+-]\d\d:\d\d$/.test(t);
+        return {
+          dateTime:hasZone?t:new Date(Date.parse(t+'Z')-TZ).toISOString(),
+          timeZone:args.timeZone||'Asia/Ho_Chi_Minh'
+        };
       };
-    };
-    body.start=timed(String(args.startTime).replace(/Z$/,''));
-    body.end=timed(String(args.endTime).replace(/Z$/,''));
+      body.start=timed(String(args.startTime).replace(/Z$/,''));
+      body.end=timed(String(args.endTime).replace(/Z$/,''));
+    }
   }
   if(args.addGoogleMeetUrl){
     body.conferenceData={createRequest:{requestId:crypto.randomUUID(),conferenceSolutionKey:{type:'hangoutsMeet'}}};
