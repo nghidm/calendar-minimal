@@ -128,16 +128,29 @@ function initGoogle(){
     scope:'https://www.googleapis.com/auth/calendar',
     callback:response=>{
       if(response.error){
-        $('status').textContent='Google sign-in was cancelled or denied.';
+        save('googleCalendarGranted',false);
+        accessToken=null;
+        $('status').textContent='Please sign in to Google Calendar again.';
         $('sync').textContent='Sign in';
         return;
       }
+      save('googleCalendarGranted',true);
       accessToken=response.access_token;
       cals=[];
       $('sync').textContent='⟳';
       sync();
+    },
+    error_callback:error=>{
+      $('status').textContent=error.type==='popup_failed_to_open'
+        ?'Allow pop-ups from this site, then click Sign in.'
+        :'Google sign-in could not start. Click Sign in to retry.';
+      $('sync').textContent='Sign in';
     }
   });
+  if(load('googleCalendarGranted',false)){
+    $('status').textContent='Reconnecting to Google Calendar…';
+    googleAuth.requestAccessToken({prompt:''});
+  }
 }
 
 function signIn(){
@@ -146,7 +159,9 @@ function signIn(){
     initGoogle();
     return;
   }
-  googleAuth.requestAccessToken({prompt:'consent'});
+  googleAuth.requestAccessToken({
+    prompt:load('googleCalendarGranted',false)?'':'consent'
+  });
 }
 
 async function call(tool,args){
@@ -544,9 +559,15 @@ $('sync').onclick=()=>{if(!accessToken){signIn();return}cals=[];sync()};
 $('add').onclick=()=>form();
 render();
 (async()=>{
+  const remembered=load('googleCalendarGranted',false);
+  $('status').textContent=remembered?'Reconnecting to Google Calendar…':'Sign in to Google Calendar with the ⟳ button.';
+  $('sync').textContent=remembered?'Connecting…':'Sign in';
   initGoogle();
-  $('status').textContent='Sign in to Google Calendar with the ⟳ button.';
-  $('sync').textContent='Sign in';
+  setInterval(()=>{
+    if(!document.hidden&&googleAuth&&load('googleCalendarGranted',false)){
+      googleAuth.requestAccessToken({prompt:''});
+    }
+  },50*60*1000);
   setInterval(()=>{if(!document.hidden&&!$('sheet').open)sync()},60000);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync()});
 })();
