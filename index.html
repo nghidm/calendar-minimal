@@ -6,6 +6,7 @@
 <title>Calendar, Minimal</title>
 <meta name="claude:search" content="A phone calendar that shows the viewer's own Google Calendar events in day, 3-day, month and list views, with calendar filters and automatic refresh. It looks and works much like Google Calendar.">
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+<script src="https://accounts.google.com/gsi/client" async defer></script>
 <style>
 :root{color-scheme:light;--bg:#f1ece2;--fg:#0e0e10;--mut:#6d6a62;--line:#0e0e1026;--acc:#2424ff;--on:#fff;--sans:"Bricolage Grotesque","Helvetica Neue",Arial,sans-serif;--serif:"Instrument Serif",Georgia,serif;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
 @media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#0b0b0d;--fg:#f1ece2;--mut:#9a968c;--line:#f1ece226;--acc:#8b8bff;--on:#0b0b0d}}
@@ -82,13 +83,103 @@ const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className
 const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}},save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
 // Times are shown in Vietnam time: shift by +7h, then read with UTC getters.
 const now=()=>Date.now()+TZ,floor=t=>t-t%DAY,fmt=(t,o)=>new Date(t).toLocaleDateString('en-GB',{timeZone:'UTC',...o}),hm=t=>new Date(t).toISOString().slice(11,16);
-let cur=floor(now()),view=load('view2','List'),cals=[],shown=load('shown',null),events=[],mcp,seq=0,scrolled=false;
+let cur=floor(now()),view=load('view2','List'),cals=[],shown=load('shown',null),events=[],googleAuth=null,accessToken=null,seq=0,scrolled=false;
+const GOOGLE_CLIENT_ID='616574176485-03k9toul0hfashbfi1ieufin5j6m8pio.apps.googleusercontent.com';
 
 const colour=n=>/self.?study/i.test(n)?'#ff8fb1':/fixed/i.test(n)?'#ffd23f':/deadline/i.test(n)?'#ff7a60':/test/i.test(n)?'#5fd3bc':/holiday/i.test(n)?'#9db4ff':['#c5b3ff','#d7ff3a','#ffb36b','#9fdcef'][[...n].reduce((a,c)=>a+c.charCodeAt(0),0)%4];
 
+function calendarBody(args){
+  const body={summary:args.summary||'(No title)'};
+  if(args.location!==undefined)body.location=args.location;
+  if(args.description!==undefined)body.description=args.description;
+  if(args.recurrenceData)body.recurrence=args.recurrenceData;
+  if(args.allDay){
+    body.start={date:String(args.startTime).slice(0,10)};
+    body.end={date:String(args.endTime).slice(0,10)};
+  }else{
+    const timed=t=>({
+      dateTime:t.includes('Z')||/[+-]\d\d:\d\d$/.test(t)?t:new Date(t+'Z').toISOString(),
+      timeZone:args.timeZone||'Asia/Ho_Chi_Minh'
+    });
+    body.start=timed(String(args.startTime).replace(/Z$/,''));
+    body.end=timed(String(args.endTime).replace(/Z$/,''));
+  }
+  if(args.addGoogleMeetUrl){
+    body.conferenceData={createRequest:{requestId:crypto.randomUUID(),conferenceSolutionKey:{type:'hangoutsMeet'}}};
+  }
+  return body;
+}
+
+function initGoogle(){
+  if(!window.google?.accounts?.oauth2){
+    setTimeout(initGoogle,200);
+    return;
+  }
+  googleAuth=google.accounts.oauth2.initTokenClient({
+    client_id:GOOGLE_CLIENT_ID,
+    scope:'https://www.googleapis.com/auth/calendar',
+    callback:response=>{
+      if(response.error){
+        $('status').textContent='Google sign-in was cancelled or denied.';
+        $('sync').textContent='Sign in';
+        return;
+      }
+      accessToken=response.access_token;
+      cals=[];
+      $('sync').textContent='⟳';
+      sync();
+    }
+  });
+}
+
+function signIn(){
+  if(!googleAuth){
+    $('status').textContent='Google sign-in is still loading. Try again in a moment.';
+    initGoogle();
+    return;
+  }
+  googleAuth.requestAccessToken({prompt:'consent'});
+}
+
 async function call(tool,args){
-  let p=(await mcp.callTool('Google Calendar',tool,args)).payload;
-  return typeof p==='string'?JSON.parse(p):p;
+  const base='https://www.googleapis.com/calendar/v3';
+  const headers={Authorization:'Bearer '+accessToken,'Content-Type':'application/json'};
+  let response;
+  if(tool==='list_calendars'){
+    response=await fetch(base+'/users/me/calendarList',{headers});
+  }else if(tool==='list_events'){
+    const params=new URLSearchParams({
+      timeMin:args.startTime,
+      timeMax:args.endTime,
+      maxResults:String(args.pageSize||250),
+      singleEvents:'true',
+      orderBy:args.orderBy||'startTime'
+    });
+    if(args.pageToken)params.set('pageToken',args.pageToken);
+    response=await fetch(base+'/calendars/'+encodeURIComponent(args.calendarId)+'/events?'+params,{headers});
+  }else if(tool==='create_event'){
+    response=await fetch(base+'/calendars/'+encodeURIComponent(args.calendarId)+'/events',{
+      method:'POST',headers,body:JSON.stringify(calendarBody(args))
+    });
+  }else if(tool==='update_event'){
+    response=await fetch(base+'/calendars/'+encodeURIComponent(args.calendarId)+'/events/'+encodeURIComponent(args.eventId),{
+      method:'PATCH',headers,body:JSON.stringify(calendarBody(args))
+    });
+  }else if(tool==='delete_event'){
+    response=await fetch(base+'/calendars/'+encodeURIComponent(args.calendarId)+'/events/'+encodeURIComponent(args.eventId),{
+      method:'DELETE',headers
+    });
+  }else{
+    throw new Error('Unknown calendar operation');
+  }
+  if(!response.ok){
+    let detail='';
+    try{detail=(await response.json())?.error?.message||''}catch{}
+    const err=new Error(detail||'Google Calendar request failed');
+    err.code=response.status===401?'auth':String(response.status);
+    throw err;
+  }
+  return response.status===204?{}:await response.json();
 }
 async function pages(tool,args,key){
   let out=[],token;
@@ -100,7 +191,8 @@ function range(){
   return [Math.min(start,cur,floor(now())-40*DAY),Math.max(start+42*DAY,cur+14*DAY,floor(now())+DAY)];
 }
 async function sync(){
-  if(!mcp)return;
+  if(!accessToken){$('status').textContent='Sign in to Google Calendar with the ⟳ button.';$('sync').textContent='Sign in';return}
+  $('sync').textContent='⟳';
   const mine=++seq,[a,b]=range(),iso=t=>new Date(t).toISOString().slice(0,19);
   $('status').textContent='Updating…';
   try{
@@ -112,9 +204,9 @@ async function sync(){
     const on=cals.filter(c=>shown.includes(c.id));
     const res=await Promise.allSettled(on.map(async c=>{
       const args={calendarId:c.id,startTime:iso(a),endTime:iso(b),pageSize:250,orderBy:'startTime'};
-      let list=[],token,role;
-      do{const q=await call('list_events',token?{...args,pageToken:token}:args);role=q.accessRole;list.push(...(q.events||[]));token=q.nextPageToken}while(token);
-      c.write=role==='owner'||role==='writer';
+      let list=[],token;
+      do{const q=await call('list_events',token?{...args,pageToken:token}:args);list.push(...(q.events||[]));token=q.nextPageToken}while(token);
+      c.write=c.accessRole==='owner'||c.accessRole==='writer';
       return list.map(e=>{
       const all=!!e.start.date,t=x=>all?Date.parse(x.date):Date.parse(x.dateTime)+TZ;
       const raw=e.summary||'(No title)';
@@ -137,7 +229,7 @@ const on=day=>events.filter(e=>!isData(e)&&e.s<day+DAY&&e.e>day);
 const when=e=>e.all?'All day':hm(e.s)+' – '+hm(e.e);
 async function write(tool,args){
   $('status').textContent='Saving…';
-  try{await mcp.callTool('Google Calendar',tool,args);await sync();return true}
+  try{await call(tool,args);await sync();return true}
   catch(err){$('status').textContent=`Not saved (${err.code||err.message}). Check Google Calendar before trying again.`;return false}
 }
 function tick(e){
@@ -440,13 +532,13 @@ function step(dir){
 ['List','Day','3 days','Week','Month'].forEach(v=>{const b=el('button',0,v);b.onclick=()=>setView(v);$('views').append(b)});
 $('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);
 $('today').onclick=()=>{cur=floor(now());scrolled=false;render();sync()};
-$('sync').onclick=()=>{cals=[];sync()};
+$('sync').onclick=()=>{if(!accessToken){signIn();return}cals=[];sync()};
 $('add').onclick=()=>form();
 render();
 (async()=>{
-  mcp=window.claude?.use?await window.claude.use('mcp'):null;
-  if(!mcp){$('status').textContent="Google Calendar isn't available here. Open this app from its claude.ai link, signed in to your account.";return}
-  sync();
+  initGoogle();
+  $('status').textContent='Sign in to Google Calendar with the ⟳ button.';
+  $('sync').textContent='Sign in';
   setInterval(()=>{if(!document.hidden&&!$('sheet').open)sync()},60000);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync()});
 })();
@@ -507,7 +599,7 @@ async function schedule(g,s,date){
   if(s.date&&date>s.date&&!isDone(s))save('reset',floor(now()));
   const a={calendarId:c,summary:named('task',isDone(s),s.t),startTime:date+'T'+(s.start||'00:00')+':00',endTime:ymd(Date.parse(date)+(s.start?s.span:1)*DAY)+'T'+(s.end||'00:00')+':00',allDay:!s.start,timeZone:'Asia/Ho_Chi_Minh',notificationLevel:'NONE'};
   try{
-    let p=(await mcp.callTool('Google Calendar',s.eid?'update_event':'create_event',s.eid?{...a,eventId:s.eid}:a)).payload;if(typeof p==='string')p=JSON.parse(p);
+    let p=await call(s.eid?'update_event':'create_event',s.eid?{...a,eventId:s.eid}:a);
     s.eid=s.eid||p.id;s.cal=c;s.date=date;put('goals',g);sync();
   }catch(e){alertLine('Calendar was not updated. Check it before trying again.')}
 }
