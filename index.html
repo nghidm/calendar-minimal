@@ -84,6 +84,15 @@ dialog textarea{resize:both;min-height:110px;max-width:100%}
 const $=id=>document.getElementById(id),DAY=864e5,TZ=7*36e5;
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e};
 const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}},save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
+function syncButton(label,title=label){
+  const button=$('sync');
+  button.textContent=label;button.title=title;button.setAttribute('aria-label',title);
+  const shared=$('global-sync');
+  if(shared){
+    shared.title=title;shared.setAttribute('aria-label',title);
+    shared.textContent=/synced/i.test(title)?'✓':/failed|retry/i.test(title)?'!':'⟳';
+  }
+}
 // Times are shown in Vietnam time: shift by +7h, then read with UTC getters.
 const now=()=>Date.now()+TZ,floor=t=>t-t%DAY,fmt=(t,o)=>new Date(t).toLocaleDateString('en-GB',{timeZone:'UTC',...o}),hm=t=>new Date(t).toISOString().slice(11,16);
 const savedGoogleToken=load('googleCalendarToken',null);
@@ -132,14 +141,13 @@ function initGoogle(){
       if(response.error){
         if(accessToken){
           $('status').textContent='Calendar is still connected. Tap Sync and allow Google Drive access to sync content between devices.';
-          $('sync').textContent='Sync';
+          syncButton('Sync','Enable sync with Google Drive');
           return;
         }
-        save('googleCalendarGranted',false);
         save('googleCalendarToken',null);
         accessToken=null;
         $('status').textContent='Please sign in to Google Calendar again.';
-        $('sync').textContent='Sign in';
+        syncButton('Sign in','Sign in to Google Calendar');
         return;
       }
       save('googleCalendarGranted',true);
@@ -149,9 +157,9 @@ function initGoogle(){
         expiresAt:Date.now()+(Number(response.expires_in)||3600)*1000
       });
       driveAccess=(response.scope||'').split(/\s+/).includes('https://www.googleapis.com/auth/drive.appdata');
+      if(driveAccess)save('googleDriveGranted',true);
       cals=[];
-      $('sync').textContent=driveAccess?'⟳':'Sync';
-      $('sync').title=driveAccess?'Sync calendar and files':'Enable cross-device sync with Google Drive';
+      syncButton(driveAccess?'Sync':'Sync',driveAccess?'Sync calendar and files':'Enable sync with Google Drive');
       sync();
       if(driveAccess)requestDriveSync();
       else $('status').textContent='Calendar connected. Tap Sync and allow Google Drive access to sync your content between devices.';
@@ -160,7 +168,7 @@ function initGoogle(){
       $('status').textContent=error.type==='popup_failed_to_open'
         ?'Allow pop-ups from this site, then click Sign in.'
         :'Google sign-in could not start. Click Sign in to retry.';
-      $('sync').textContent='Sign in';
+      syncButton('Sign in','Sign in to Google Calendar');
     }
   });
   if(load('googleCalendarGranted',false)){
@@ -175,7 +183,7 @@ function signIn(){
     initGoogle();
     return;
   }
-  googleAuth.requestAccessToken({prompt:driveAccess?'':'consent'});
+  googleAuth.requestAccessToken({prompt:load('googleDriveGranted',false)?'':'consent'});
 }
 function requestDriveSync(){
   const run=()=>syncDriveData().catch(driveSyncError);
@@ -237,8 +245,8 @@ function range(){
   return [Math.min(start,cur,floor(now())-40*DAY),Math.max(start+42*DAY,cur+14*DAY,floor(now())+DAY)];
 }
 async function sync(){
-  if(!accessToken){$('status').textContent='Sign in to Google Calendar with the ⟳ button.';$('sync').textContent='Sign in';return}
-  $('sync').textContent='⟳';
+  if(!accessToken){$('status').textContent='Sign in to Google Calendar with the Sync button.';syncButton('Sign in','Sign in to Google Calendar');return}
+  syncButton('Sync','Syncing…');
   const mine=++seq,[a,b]=range(),iso=t=>new Date(t-TZ).toISOString();
   $('status').textContent='Updating…';
   try{
@@ -578,15 +586,16 @@ function step(dir){
 ['List','Day','3 days','Week','Month'].forEach(v=>{const b=el('button',0,v);b.onclick=()=>setView(v);$('views').append(b)});
 $('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);
 $('today').onclick=()=>{cur=floor(now());scrolled=false;render();sync()};
-$('sync').onclick=()=>{if(!accessToken||!driveAccess){signIn();return}cals=[];sync();syncDriveData().catch(error=>driveSyncError(error))};
+function syncAction(){if(!accessToken||!driveAccess){signIn();return}cals=[];sync();syncDriveData().catch(error=>driveSyncError(error))}
+$('sync').onclick=syncAction;
 $('add').onclick=()=>form();
 render();
 (async()=>{
   const remembered=load('googleCalendarGranted',false);
   $('status').textContent=accessToken?'Restoring Google Calendar session…':remembered?'Reconnecting to Google Calendar…':'Sign in to Google Calendar with the ⟳ button.';
-  $('sync').textContent=accessToken||remembered?'Connecting…':'Sign in';
+  syncButton(accessToken||remembered?'Sync':'Sign in',accessToken||remembered?'Syncing…':'Sign in to Google Calendar');
   initGoogle();
-  if(accessToken){sync();$('sync').textContent='Sync';$('sync').title='Enable cross-device sync with Google Drive'}
+  if(accessToken){sync();syncButton('Sync','Enable sync with Google Drive')}
   setInterval(()=>{
     if(!document.hidden&&googleAuth&&load('googleCalendarGranted',false)){
       googleAuth.requestAccessToken({prompt:''});
@@ -627,6 +636,7 @@ nav{flex-wrap:wrap}#cal nav button{flex:1 1 60px}
 const div=id=>Object.assign(el('div'),{id}),btn=(t,f,on)=>{const b=el('button',on?'on':'',t);b.onclick=f;return b};
 const ICONS={Contacts:'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21c0-8 14-8 14 0M17 4a4 4 0 0 1 0 7M19 15c2 1 3 3 3 6',GPA:'M2 9l10-5 10 5-10 5zM6 11.5V16c3 3 9 3 12 0v-4.5M22 9v6',Calendar:'M4 6h16v14H4zM4 10h16M8 3v5M16 3v5',Roadmap:'M6 21a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM18 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM8 19h8a3.5 3.5 0 0 0 0-7H8a3.5 3.5 0 0 1 0-7h8',SMART:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 12h.01','Working space':'M3 8h18v12H3zM8 8V4h8v4M3 13h18',Finance:'M3 6h15v3M3 6v14h18V9H3M16 14.5h2',Health:'M12 20S3 15 3 8.5C3 4 9 3 12 7c3-4 9-3 9 1.500C21 15 12 20 12 20z'};
 const cal=div('cal'),rail=div('rail'),side=div('side'),bar=div('bar'),page=div('page'),todo=div('todo');
+const globalSync=btn('⟳',syncAction);globalSync.id='global-sync';globalSync.title='Enable sync with Google Drive';globalSync.setAttribute('aria-label',globalSync.title);
 cal.append(...document.querySelectorAll('body>header,body>nav,#status,#score,#main'));
 document.body.prepend(rail,side,cal,page,bar);
 let tab='Calendar',sub='All roadmaps',openGoal=null,panel='',mode='Manual',dash='All',today_=false,span='Whole',goals=[],rows=[],notes={},col=null,showTodo=false;
@@ -810,7 +820,7 @@ function paint(){
   if(dragging)return;
   if(page.contains(document.activeElement)&&/INPUT|TEXTAREA/.test(document.activeElement.tagName)&&document.activeElement.type!=='checkbox'&&document.activeElement.value||document.activeElement?.isContentEditable||document.activeElement?.closest?.('.contacts td'))return;
   const c=tab==='Calendar';cal.hidden=side.hidden=bar.hidden=!c;page.hidden=c;$('add').hidden=!c;
-  rail.replaceChildren(...['Calendar','Roadmap','SMART','Working space','Finance','GPA','Contacts'].map(n=>{const b=btn('',()=>{tab=n;paint()},tab===n);b.innerHTML='<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+ICONS[n]+'"/></svg>';b.title=n;b.setAttribute('aria-label',n);return b}));
+  rail.replaceChildren(...['Calendar','Roadmap','SMART','Working space','Finance','GPA','Contacts'].map(n=>{const b=btn('',()=>{tab=n;paint()},tab===n);b.innerHTML='<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+ICONS[n]+'"/></svg>';b.title=n;b.setAttribute('aria-label',n);return b}),globalSync);
   if(!c){page.replaceChildren(el('h2',0,tab),...(tab==='Roadmap'?roadmap():tab==='SMART'?smart():tab==='Working space'?work():tab==='Finance'?finance():tab==='GPA'?gpa():tab==='Health'?health():tab==='Contacts'?[contacts('main')]:[el('p',0,'This section is waiting for your layout: tell me what it should track.')]));return}
   const tasks=events.filter(e=>e.kind==='task');
   side.replaceChildren(btn('To-Do List',()=>{showTodo=!showTodo;paint()},showTodo),mini(cur),(()=>{const hide=load('hideCals',false),h=el('h4',0,'Calendars and types '),b=btn(hide?'▸':'▾',()=>{save('hideCals',!hide);paint()});b.className='fold';b.title=hide?'Show calendars':'Hide calendars';b.setAttribute('aria-label',b.title);b.setAttribute('aria-expanded',!hide);h.append(b);return h})(),...cals.map(c=>{const l=el('label'),x=el('input');l.hidden=load('hideCals',false);x.type='checkbox';x.checked=shown.includes(c.id);x.onchange=()=>{shown=x.checked?[...shown,c.id]:shown.filter(i=>i!==c.id);save('shown',shown);sync()};l.append(x,c.summary);return l}));
@@ -1239,7 +1249,7 @@ let driveSyncPromise=null,driveSyncTimer=0,driveSyncDirty=false,applyingDriveSyn
 const DRIVE_FILES='https://www.googleapis.com/drive/v3/files';
 function driveSyncError(error){
   $('status').textContent='Google Drive sync failed: '+(error?.message||'unknown error')+'. Tap the sync button to retry.';
-  $('sync').textContent=accessToken?'Retry sync':'Sign in';
+  syncButton(accessToken?'!':'Sign in',accessToken?'Retry sync':'Sign in to Google Calendar');
 }
 function scheduleDriveSync(){
   if(!driveAccess||!accessToken||applyingDriveSync)return;
@@ -1435,7 +1445,7 @@ async function syncDriveData(){
     if(JSON.stringify(state)!==JSON.stringify(remoteState))await saveDriveState(stateFile,state);
     const syncedActive=referencedFiles(mergedCollections);
     for(const [id,file] of remoteById)if(!syncedActive.has(id))await driveRequest(DRIVE_FILES+'/'+encodeURIComponent(file.id),{method:'DELETE'});
-    $('sync').textContent='⟳';
+    syncButton('✓','Synced');
     $('status').textContent='Synced with Google Drive at '+hm(now())+' · Available on your other devices.';
     return true;
   })();
