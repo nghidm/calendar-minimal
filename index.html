@@ -213,7 +213,7 @@ async function sync(){
     const res=await Promise.allSettled(on.map(async c=>{
       const args={calendarId:c.id,startTime:iso(a),endTime:iso(b),pageSize:250,orderBy:'startTime'};
       let list=[],token;
-      do{const q=await call('list_events',token?{...args,pageToken:token}:args);list.push(...(q.events||[]));token=q.nextPageToken}while(token);
+      do{const q=await call('list_events',token?{...args,pageToken:token}:args);list.push(...(q.items||[]));token=q.nextPageToken}while(token);
       c.write=c.accessRole==='owner'||c.accessRole==='writer';
       return list.map(e=>{
       const all=!!e.start.date,t=x=>all?Date.parse(x.date):Date.parse(x.dateTime)+TZ;
