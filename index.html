@@ -616,6 +616,67 @@ cal.append(...document.querySelectorAll('body>header,body>nav,#status,#score,#ma
 document.body.prepend(rail,side,cal,page,bar);
 let tab='Calendar',sub='All roadmaps',openGoal=null,panel='',mode='Manual',dash='All',today_=false,span='Whole',goals=[],rows=[],notes={},col=null,showTodo=false;
 const days=d=>Math.round((d-floor(now()))/DAY),ymd=t=>new Date(t).toISOString().slice(0,10),uid=()=>Date.now().toString(36);
+const localPrefix='calendar-minimal:data:v1:',localListeners=new Map();
+function localCollection(name){
+  const key=localPrefix+name;
+  const read=()=>{
+    const value=localStorage.getItem(key);
+    return value?JSON.parse(value):{};
+  };
+  const emit=()=>{
+    const listeners=localListeners.get(name);
+    if(!listeners)return;
+    let docs;
+    try{docs=Object.values(read()).map(data=>({data:()=>structuredClone(data)}))}
+    catch(error){listeners.forEach(x=>x.error?.(error));return}
+    listeners.forEach(x=>x.next({docs}));
+  };
+  return {
+    doc(id){
+      return {
+        set(value){
+          try{
+            const rows=read();
+            rows[id]=structuredClone(value);
+            localStorage.setItem(key,JSON.stringify(rows));
+            emit();
+            return Promise.resolve();
+          }catch(error){return Promise.reject(error)}
+        },
+        delete(){
+          try{
+            const rows=read();
+            delete rows[id];
+            localStorage.setItem(key,JSON.stringify(rows));
+            emit();
+            return Promise.resolve();
+          }catch(error){return Promise.reject(error)}
+        }
+      };
+    },
+    onSnapshot(next,error){
+      const listeners=localListeners.get(name)||new Set();
+      const listener={next,error};
+      listeners.add(listener);
+      localListeners.set(name,listeners);
+      emit();
+      return ()=>listeners.delete(listener);
+    }
+  };
+}
+col=name=>localCollection(name);
+addEventListener('storage',event=>{
+  if(event.key?.startsWith(localPrefix)){
+    const name=event.key.slice(localPrefix.length);
+    const listeners=localListeners.get(name);
+    if(!listeners)return;
+    try{
+      const value=event.newValue?JSON.parse(event.newValue):{};
+      const docs=Object.values(value).map(data=>({data:()=>structuredClone(data)}));
+      listeners.forEach(x=>x.next({docs}));
+    }catch(error){listeners.forEach(x=>x.error?.(error))}
+  }
+});
 const put=(c,o)=>{if(!col){alertLine('Saving is not ready yet. Wait a few seconds and try again; if it persists, reload.');return}col(c).doc(o.id).set(o).catch(()=>alertLine('Not saved. Try again.'))};
 const alertLine=t=>showSheet([el('p',0,t)]);
 function input(value,save,type='text',ph=''){const i=el(type==='area'?'textarea':'input');if(type!=='area')i.type=type;i.value=value||'';i.placeholder=ph;i.onchange=()=>save(i.value);return i}
