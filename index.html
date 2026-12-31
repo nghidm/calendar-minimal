@@ -83,7 +83,7 @@ const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className
 const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}},save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
 // Times are shown in Vietnam time: shift by +7h, then read with UTC getters.
 const now=()=>Date.now()+TZ,floor=t=>t-t%DAY,fmt=(t,o)=>new Date(t).toLocaleDateString('en-GB',{timeZone:'UTC',...o}),hm=t=>new Date(t).toISOString().slice(11,16);
-let cur=floor(now()),view=load('view2','List'),cals=[],shown=load('shown',null),events=[],googleAuth=null,accessToken=null,seq=0,scrolled=false;
+let cur=floor(now()),view=load('view2','List'),cals=[],shown=load('shown',null),events=[],googleAuth=null,accessToken=null,seq=0,scrolled=false,googleRetry=0;
 const GOOGLE_CLIENT_ID='616574176485-03k9toul0hfashbfi1ieufin5j6m8pio.apps.googleusercontent.com';
 
 const colour=n=>/self.?study/i.test(n)?'#ff8fb1':/fixed/i.test(n)?'#ffd23f':/deadline/i.test(n)?'#ff7a60':/test/i.test(n)?'#5fd3bc':/holiday/i.test(n)?'#9db4ff':['#c5b3ff','#d7ff3a','#ffb36b','#9fdcef'][[...n].reduce((a,c)=>a+c.charCodeAt(0),0)%4];
@@ -112,6 +112,8 @@ function calendarBody(args){
 
 function initGoogle(){
   if(!window.google?.accounts?.oauth2){
+    googleRetry++;
+    if(googleRetry===25&&$('status'))$('status').textContent='Google sign-in could not load. Allow accounts.google.com and refresh.';
     setTimeout(initGoogle,200);
     return;
   }
