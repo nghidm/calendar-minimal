@@ -86,7 +86,8 @@ const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className
 const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}},save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
 // Times are shown in Vietnam time: shift by +7h, then read with UTC getters.
 const now=()=>Date.now()+TZ,floor=t=>t-t%DAY,fmt=(t,o)=>new Date(t).toLocaleDateString('en-GB',{timeZone:'UTC',...o}),hm=t=>new Date(t).toISOString().slice(11,16);
-let cur=floor(now()),view=load('view2','List'),cals=[],shown=load('shown',null),events=[],googleAuth=null,accessToken=null,seq=0,scrolled=false,googleRetry=0;
+const savedGoogleToken=load('googleCalendarToken',null);
+let cur=floor(now()),view=load('view2','List'),cals=[],shown=load('shown',null),events=[],googleAuth=null,accessToken=savedGoogleToken?.expiresAt>Date.now()+30000?savedGoogleToken.value:null,seq=0,scrolled=false,googleRetry=0;
 const GOOGLE_CLIENT_ID='616574176485-03k9toul0hfashbfi1ieufin5j6m8pio.apps.googleusercontent.com';
 
 const colour=n=>/self.?study/i.test(n)?'#ff8fb1':/fixed/i.test(n)?'#ffd23f':/deadline/i.test(n)?'#ff7a60':/test/i.test(n)?'#5fd3bc':/holiday/i.test(n)?'#9db4ff':['#c5b3ff','#d7ff3a','#ffb36b','#9fdcef'][[...n].reduce((a,c)=>a+c.charCodeAt(0),0)%4];
@@ -129,6 +130,7 @@ function initGoogle(){
     callback:response=>{
       if(response.error){
         save('googleCalendarGranted',false);
+        save('googleCalendarToken',null);
         accessToken=null;
         $('status').textContent='Please sign in to Google Calendar again.';
         $('sync').textContent='Sign in';
@@ -136,6 +138,10 @@ function initGoogle(){
       }
       save('googleCalendarGranted',true);
       accessToken=response.access_token;
+      save('googleCalendarToken',{
+        value:accessToken,
+        expiresAt:Date.now()+(Number(response.expires_in)||3600)*1000
+      });
       cals=[];
       $('sync').textContent='⟳';
       sync();
@@ -198,6 +204,10 @@ async function call(tool,args){
   if(!response.ok){
     let detail='';
     try{detail=(await response.json())?.error?.message||''}catch{}
+    if(response.status===401){
+      accessToken=null;
+      save('googleCalendarToken',null);
+    }
     const err=new Error(detail||'Google Calendar request failed');
     err.code=response.status===401?'auth':String(response.status);
     throw err;
@@ -560,9 +570,10 @@ $('add').onclick=()=>form();
 render();
 (async()=>{
   const remembered=load('googleCalendarGranted',false);
-  $('status').textContent=remembered?'Reconnecting to Google Calendar…':'Sign in to Google Calendar with the ⟳ button.';
-  $('sync').textContent=remembered?'Connecting…':'Sign in';
+  $('status').textContent=accessToken?'Restoring Google Calendar session…':remembered?'Reconnecting to Google Calendar…':'Sign in to Google Calendar with the ⟳ button.';
+  $('sync').textContent=accessToken||remembered?'Connecting…':'Sign in';
   initGoogle();
+  if(accessToken)sync();
   setInterval(()=>{
     if(!document.hidden&&googleAuth&&load('googleCalendarGranted',false)){
       googleAuth.requestAccessToken({prompt:''});
