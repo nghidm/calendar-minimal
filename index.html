@@ -87,7 +87,7 @@ const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{retur
 // Times are shown in Vietnam time: shift by +7h, then read with UTC getters.
 const now=()=>Date.now()+TZ,floor=t=>t-t%DAY,fmt=(t,o)=>new Date(t).toLocaleDateString('en-GB',{timeZone:'UTC',...o}),hm=t=>new Date(t).toISOString().slice(11,16);
 const savedGoogleToken=load('googleCalendarToken',null);
-let cur=floor(now()),view=load('view2','List'),cals=[],shown=load('shown',null),events=[],googleAuth=null,accessToken=savedGoogleToken?.expiresAt>Date.now()+30000?savedGoogleToken.value:null,seq=0,scrolled=false,googleRetry=0;
+let cur=floor(now()),view=load('view2','List'),cals=[],shown=load('shown',null),events=[],googleAuth=null,accessToken=savedGoogleToken?.expiresAt>Date.now()+30000?savedGoogleToken.value:null,driveAccess=false,seq=0,scrolled=false,googleRetry=0;
 const GOOGLE_CLIENT_ID='616574176485-03k9toul0hfashbfi1ieufin5j6m8pio.apps.googleusercontent.com';
 
 const colour=n=>/self.?study/i.test(n)?'#ff8fb1':/fixed/i.test(n)?'#ffd23f':/deadline/i.test(n)?'#ff7a60':/test/i.test(n)?'#5fd3bc':/holiday/i.test(n)?'#9db4ff':['#c5b3ff','#d7ff3a','#ffb36b','#9fdcef'][[...n].reduce((a,c)=>a+c.charCodeAt(0),0)%4];
@@ -126,9 +126,15 @@ function initGoogle(){
   }
   googleAuth=google.accounts.oauth2.initTokenClient({
     client_id:GOOGLE_CLIENT_ID,
-    scope:'https://www.googleapis.com/auth/calendar',
+    scope:'https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/drive.appdata',
+    include_granted_scopes:true,
     callback:response=>{
       if(response.error){
+        if(accessToken){
+          $('status').textContent='Calendar is still connected. Tap Sync and allow Google Drive access to sync content between devices.';
+          $('sync').textContent='Sync';
+          return;
+        }
         save('googleCalendarGranted',false);
         save('googleCalendarToken',null);
         accessToken=null;
@@ -142,9 +148,13 @@ function initGoogle(){
         value:accessToken,
         expiresAt:Date.now()+(Number(response.expires_in)||3600)*1000
       });
+      driveAccess=(response.scope||'').split(/\s+/).includes('https://www.googleapis.com/auth/drive.appdata');
       cals=[];
-      $('sync').textContent='⟳';
+      $('sync').textContent=driveAccess?'⟳':'Sync';
+      $('sync').title=driveAccess?'Sync calendar and files':'Enable cross-device sync with Google Drive';
       sync();
+      if(driveAccess)requestDriveSync();
+      else $('status').textContent='Calendar connected. Tap Sync and allow Google Drive access to sync your content between devices.';
     },
     error_callback:error=>{
       $('status').textContent=error.type==='popup_failed_to_open'
@@ -165,9 +175,12 @@ function signIn(){
     initGoogle();
     return;
   }
-  googleAuth.requestAccessToken({
-    prompt:load('googleCalendarGranted',false)?'':'consent'
-  });
+  googleAuth.requestAccessToken({prompt:driveAccess?'':'consent'});
+}
+function requestDriveSync(){
+  const run=()=>syncDriveData().catch(driveSyncError);
+  if(document.readyState==='complete')run();
+  else addEventListener('load',run,{once:true});
 }
 
 async function call(tool,args){
@@ -565,7 +578,7 @@ function step(dir){
 ['List','Day','3 days','Week','Month'].forEach(v=>{const b=el('button',0,v);b.onclick=()=>setView(v);$('views').append(b)});
 $('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);
 $('today').onclick=()=>{cur=floor(now());scrolled=false;render();sync()};
-$('sync').onclick=()=>{if(!accessToken){signIn();return}cals=[];sync()};
+$('sync').onclick=()=>{if(!accessToken||!driveAccess){signIn();return}cals=[];sync();syncDriveData().catch(error=>driveSyncError(error))};
 $('add').onclick=()=>form();
 render();
 (async()=>{
@@ -573,14 +586,16 @@ render();
   $('status').textContent=accessToken?'Restoring Google Calendar session…':remembered?'Reconnecting to Google Calendar…':'Sign in to Google Calendar with the ⟳ button.';
   $('sync').textContent=accessToken||remembered?'Connecting…':'Sign in';
   initGoogle();
-  if(accessToken)sync();
+  if(accessToken){sync();$('sync').textContent='Sync';$('sync').title='Enable cross-device sync with Google Drive'}
   setInterval(()=>{
     if(!document.hidden&&googleAuth&&load('googleCalendarGranted',false)){
       googleAuth.requestAccessToken({prompt:''});
     }
   },50*60*1000);
   setInterval(()=>{if(!document.hidden&&!$('sheet').open)sync()},60000);
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync()});
+  setInterval(()=>{if(!document.hidden&&driveAccess)syncDriveData().catch(driveSyncError)},5*60000);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden){sync();if(driveAccess)syncDriveData().catch(driveSyncError)}});
+  addEventListener('online',()=>{if(driveAccess)syncDriveData().catch(driveSyncError)});
 })();
 </script>
 <style>
@@ -627,7 +642,7 @@ function localCollection(name){
     const listeners=localListeners.get(name);
     if(!listeners)return;
     let docs;
-    try{docs=Object.values(read()).map(data=>({data:()=>structuredClone(data)}))}
+    try{docs=Object.values(read()).filter(data=>!data._syncDeleted).map(data=>({data:()=>structuredClone(data)}))}
     catch(error){listeners.forEach(x=>x.error?.(error));return}
     listeners.forEach(x=>x.next({docs}));
   };
@@ -637,18 +652,20 @@ function localCollection(name){
         set(value){
           try{
             const rows=read();
-            rows[id]=structuredClone(value);
+            rows[id]={...structuredClone(value),_syncAt:Math.max(Date.now(),(rows[id]?._syncAt||0)+1),_syncDeleted:false};
             localStorage.setItem(key,JSON.stringify(rows));
             emit();
+            scheduleDriveSync();
             return Promise.resolve();
           }catch(error){return Promise.reject(error)}
         },
         delete(){
           try{
             const rows=read();
-            delete rows[id];
+            rows[id]={id,_syncAt:Math.max(Date.now(),(rows[id]?._syncAt||0)+1),_syncDeleted:true};
             localStorage.setItem(key,JSON.stringify(rows));
             emit();
+            scheduleDriveSync();
             return Promise.resolve();
           }catch(error){return Promise.reject(error)}
         }
@@ -672,8 +689,9 @@ addEventListener('storage',event=>{
     if(!listeners)return;
     try{
       const value=event.newValue?JSON.parse(event.newValue):{};
-      const docs=Object.values(value).map(data=>({data:()=>structuredClone(data)}));
+      const docs=Object.values(value).filter(data=>!data._syncDeleted).map(data=>({data:()=>structuredClone(data)}));
       listeners.forEach(x=>x.next({docs}));
+      scheduleDriveSync();
     }catch(error){listeners.forEach(x=>x.error?.(error))}
   }
 });
@@ -1203,10 +1221,11 @@ async function saveFileEdit(id,editedHtml){
     const tx=db.transaction('files','readwrite'),store=tx.objectStore('files'),request=store.get(id);
     request.onsuccess=()=>{
       if(!request.result){tx.abort();return}
-      store.put({...request.result,editedHtml});
+      store.put({...request.result,editedHtml,editedAt:Date.now()});
     };
     tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error||new Error('Document edits could not be saved'));tx.onabort=()=>reject(tx.error||new Error('Original file was not found in this browser'));
   });
+  scheduleDriveSync();
 }
 async function removeFile(id){
   const db=await fileDb;
@@ -1215,6 +1234,213 @@ async function removeFile(id){
     tx.objectStore('files').delete(id);
     tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error||new Error('Saved file could not be removed'));
   });
+}
+let driveSyncPromise=null,driveSyncTimer=0,driveSyncDirty=false,applyingDriveSync=false;
+const DRIVE_FILES='https://www.googleapis.com/drive/v3/files';
+function driveSyncError(error){
+  $('status').textContent='Google Drive sync failed: '+(error?.message||'unknown error')+'. Tap the sync button to retry.';
+  $('sync').textContent=accessToken?'Retry sync':'Sign in';
+}
+function scheduleDriveSync(){
+  if(!driveAccess||!accessToken||applyingDriveSync)return;
+  driveSyncDirty=true;clearTimeout(driveSyncTimer);
+  driveSyncTimer=setTimeout(()=>{driveSyncDirty=false;syncDriveData().catch(driveSyncError)},1200);
+}
+async function driveRequest(url,options={}){
+  const response=await fetch(url,{...options,headers:{Authorization:'Bearer '+accessToken,...options.headers}});
+  if(!response.ok){
+    let detail='';
+    try{detail=(await response.json())?.error?.message||''}catch{}
+    if(response.status===401){accessToken=null;driveAccess=false;save('googleCalendarToken',null)}
+    throw new Error(detail||'Google Drive request failed ('+response.status+')');
+  }
+  return response;
+}
+async function driveList(kind){
+  const files=[],q=`appProperties has { key='kind' and value='${kind}' }`;
+  let token;
+  do{
+    const params=new URLSearchParams({spaces:'appDataFolder',q,fields:'nextPageToken,files(id,name,mimeType,appProperties,modifiedTime)',pageSize:'1000'});
+    if(token)params.set('pageToken',token);
+    const result=await (await driveRequest(DRIVE_FILES+'?'+params)).json();
+    files.push(...(result.files||[]));token=result.nextPageToken;
+  }while(token);
+  return files;
+}
+async function getDriveState(file){
+  if(!file)return {version:1,collections:{},fileEdits:{}};
+  const text=await (await driveRequest(DRIVE_FILES+'/'+encodeURIComponent(file.id)+'?alt=media')).text();
+  if(!text.trim())return {version:1,collections:{},fileEdits:{}};
+  const state=JSON.parse(text);
+  if(state?.version!==1||!state.collections||typeof state.collections!=='object')throw new Error('Google Drive sync data has an unsupported format');
+  return {version:1,collections:state.collections,fileEdits:state.fileEdits||{}};
+}
+async function saveDriveState(file,state){
+  const blob=new Blob([JSON.stringify(state)],{type:'application/json'});
+  if(!file){
+    file=await (await driveRequest(DRIVE_FILES+'?fields=id',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({name:'calendar-minimal-sync.json',mimeType:'application/json',parents:['appDataFolder'],appProperties:{kind:'calendar-minimal-state'}})
+    })).json();
+  }
+  await driveRequest('https://www.googleapis.com/upload/drive/v3/files/'+encodeURIComponent(file.id)+'?uploadType=media',{
+    method:'PATCH',headers:{'Content-Type':'application/json'},body:blob
+  });
+  return file;
+}
+async function getLocalFiles(){
+  const db=await fileDb;
+  return new Promise((resolve,reject)=>{
+    const request=db.transaction('files').objectStore('files').getAll();
+    request.onsuccess=()=>resolve(request.result||[]);
+    request.onerror=()=>reject(request.error||new Error('Saved files could not be read for sync'));
+  });
+}
+async function writeLocalFile(record){
+  const db=await fileDb;
+  await new Promise((resolve,reject)=>{
+    const tx=db.transaction('files','readwrite');tx.objectStore('files').put(record);
+    tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error||new Error('Synced file could not be saved on this device'));
+  });
+}
+function readLocalCollections(){
+  const collections={};
+  for(let i=0;i<localStorage.length;i++){
+    const key=localStorage.key(i);
+    if(!key?.startsWith(localPrefix))continue;
+    const name=key.slice(localPrefix.length),value=JSON.parse(localStorage.getItem(key)||'{}');
+    if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Local data for '+name+' is invalid and was not synced');
+    collections[name]=value;
+  }
+  return collections;
+}
+function mergeCollections(local,remote){
+  const result={},now=Date.now();let sequence=0;
+  for(const name of new Set([...Object.keys(local),...Object.keys(remote)])){
+    const rows={};
+    for(const id of new Set([...Object.keys(local[name]||{}),...Object.keys(remote[name]||{})])){
+      const a=local[name]?.[id],b=remote[name]?.[id];
+      if(!a){rows[id]=b;continue}
+      if(!b){rows[id]={...a,_syncAt:a._syncAt||now+(sequence++)};continue}
+      const at=Number(a._syncAt)||0,bt=Number(b._syncAt)||0;
+      rows[id]=at>bt?{...a,_syncAt:at}:{...b,_syncAt:bt};
+    }
+    result[name]=rows;
+  }
+  return result;
+}
+function mergeFileEdits(local,remote){
+  const result={...remote};
+  for(const [id,value] of Object.entries(local)){
+    if(!result[id]||(Number(value.updatedAt)||0)>(Number(result[id].updatedAt)||0))result[id]=value;
+  }
+  return result;
+}
+function referencedFiles(collections){
+  const ids=new Set();
+  const visit=value=>{
+    if(!value||typeof value!=='object')return;
+    if(!Array.isArray(value)&&value.store==='local'&&typeof value.a==='string')ids.add(value.a);
+    for(const child of Object.values(value))if(child&&typeof child==='object')visit(child);
+  };
+  visit(collections);return ids;
+}
+function localEditMap(files){
+  return Object.fromEntries(files.filter(file=>typeof file.editedHtml==='string').map(file=>[
+    file.id,{html:file.editedHtml,updatedAt:file.editedAt||file.updatedAt||Date.now()}
+  ]));
+}
+async function uploadDriveAttachment(id,record,remoteByLocalId){
+  let remote=remoteByLocalId.get(id);
+  if(!remote){
+    remote=await (await driveRequest(DRIVE_FILES+'?fields=id',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({
+        name:record.file.name||('document-'+id),
+        mimeType:record.file.type||'application/octet-stream',
+        parents:['appDataFolder'],
+        appProperties:{kind:'calendar-minimal-attachment',localId:id}
+      })
+    })).json();
+    remoteByLocalId.set(id,remote);
+  }
+  if(!record.file)throw new Error('The uploaded file '+id+' is missing from this device');
+  if(remote.appProperties?.uploaded!=='true'){
+    await driveRequest('https://www.googleapis.com/upload/drive/v3/files/'+encodeURIComponent(remote.id)+'?uploadType=media',{
+      method:'PATCH',headers:{'Content-Type':record.file.type||'application/octet-stream'},body:record.file
+    });
+    await driveRequest(DRIVE_FILES+'/'+encodeURIComponent(remote.id),{
+      method:'PATCH',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({appProperties:{kind:'calendar-minimal-attachment',localId:id,uploaded:'true'}})
+    });
+    remote.appProperties={kind:'calendar-minimal-attachment',localId:id,uploaded:'true'};
+  }
+}
+async function downloadDriveAttachment(id,remote,record){
+  const blob=await (await driveRequest(DRIVE_FILES+'/'+encodeURIComponent(remote.id)+'?alt=media')).blob();
+  const name=record?.name||remote.name||('document-'+id);
+  const file=new File([blob],name,{type:record?.ct||remote.mimeType||blob.type||'application/octet-stream'});
+  const existing=(await getLocalFiles()).find(item=>item.id===id)||{id};
+  await writeLocalFile({...existing,file});
+}
+async function syncDriveData(){
+  if(!accessToken||!driveAccess)throw new Error('Allow Google Drive access to turn on cross-device sync');
+  if(driveSyncPromise){driveSyncDirty=true;return driveSyncPromise}
+  driveSyncDirty=false;
+  driveSyncPromise=(async()=>{
+    const [stateFiles,attachmentFiles]=await Promise.all([driveList('calendar-minimal-state'),driveList('calendar-minimal-attachment')]);
+    stateFiles.sort((a,b)=>Date.parse(a.modifiedTime||0)-Date.parse(b.modifiedTime||0));
+    const stateFile=stateFiles.at(-1)||null;
+    let remoteState={version:1,collections:{},fileEdits:{}};
+    for(const file of stateFiles){
+      const next=await getDriveState(file);
+      remoteState={version:1,collections:mergeCollections(remoteState.collections,next.collections),fileEdits:mergeFileEdits(remoteState.fileEdits,next.fileEdits)};
+    }
+    let localCollections=readLocalCollections(),localFiles=await getLocalFiles();
+    let mergedCollections=mergeCollections(localCollections,remoteState.collections);
+    let mergedFileEdits=mergeFileEdits(localEditMap(localFiles),remoteState.fileEdits);
+    const active=referencedFiles(mergedCollections),remoteById=new Map(attachmentFiles.map(file=>[file.appProperties?.localId,file]).filter(([id])=>id));
+    for(const id of Object.keys(mergedFileEdits))if(!active.has(id))delete mergedFileEdits[id];
+    let localById=new Map(localFiles.map(file=>[file.id,file]));
+    for(const id of active){
+      if(localById.has(id)&&!remoteById.has(id))await uploadDriveAttachment(id,localById.get(id),remoteById);
+      else if(!localById.has(id)&&remoteById.has(id)){
+        const record=Object.values(mergedCollections).flatMap(Object.values).find(value=>value?.a===id);
+        await downloadDriveAttachment(id,remoteById.get(id),record);
+      }else if(!localById.has(id))throw new Error('A synced file is missing from Google Drive: '+id);
+    }
+    localFiles=await getLocalFiles();localById=new Map(localFiles.map(file=>[file.id,file]));
+    mergedFileEdits=mergeFileEdits(localEditMap(localFiles),mergedFileEdits);
+    for(const [id,edit] of Object.entries(mergedFileEdits)){
+      const existing=localById.get(id);
+      if(existing&&edit.updatedAt>(existing.editedAt||0))await writeLocalFile({...existing,editedHtml:edit.html,editedAt:edit.updatedAt});
+    }
+    localCollections=readLocalCollections();
+    mergedCollections=mergeCollections(localCollections,mergedCollections);
+    applyingDriveSync=true;
+    try{
+      for(const [name,rows] of Object.entries(mergedCollections)){
+        localStorage.setItem(localPrefix+name,JSON.stringify(rows));
+        const listeners=localListeners.get(name);
+        if(listeners){
+          const docs=Object.values(rows).filter(row=>!row._syncDeleted).map(data=>({data:()=>structuredClone(data)}));
+          listeners.forEach(listener=>listener.next({docs}));
+        }
+      }
+    }finally{applyingDriveSync=false}
+    const state={version:1,collections:mergedCollections,fileEdits:mergedFileEdits};
+    if(JSON.stringify(state)!==JSON.stringify(remoteState))await saveDriveState(stateFile,state);
+    const syncedActive=referencedFiles(mergedCollections);
+    for(const [id,file] of remoteById)if(!syncedActive.has(id))await driveRequest(DRIVE_FILES+'/'+encodeURIComponent(file.id),{method:'DELETE'});
+    $('sync').textContent='⟳';
+    $('status').textContent='Synced with Google Drive at '+hm(now())+' · Available on your other devices.';
+    return true;
+  })();
+  try{return await driveSyncPromise}
+  finally{
+    driveSyncPromise=null;
+    if(driveSyncDirty){driveSyncDirty=false;scheduleDriveSync()}
+  }
 }
 // Files preview inline below their links; PDFs also expose page navigation and outline.
 let currentFile=null;
@@ -1384,7 +1610,7 @@ links=(list,keep)=>{
     else{l.append(input(m.n,v=>{m.n=v;keep()},'text','Name'));if(!m.a)l.append(input(m.u,v=>{m.u=v;keep()},'url','https://link'));l.append(btn('Done',()=>{m.edit=false;document.activeElement.blur();again()}));
       {const f=el('input');f.type='file';f.accept='.pdf,.csv,.txt,.md,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,image/*';f.setAttribute('aria-label','Upload a PDF, Word document, image, CSV, or text file');f.onchange=async()=>{const file=f.files[0];if(!file)return;try{if(assets){const r=await assets.upload(file);m.a=r.id;m.ct=r.contentType;m.store='hosted'}else{m.a=await storeFile(file);m.ct=file.type||'application/octet-stream';m.store='local'}m.n=m.n||file.name;m.edit=false;f.blur();again()}catch(e){alertLine('Upload failed: '+e.message)}};l.append(f)}}
     l.append(xbtn(()=>{if(currentFile===m)currentFile=null;if(m.store==='local')removeFile(m.a).catch(e=>alertLine('File could not be removed: '+e.message));list.splice(k,1);again()}));return l}));
-  section.append(btn('+ Link or file',()=>{list.push({n:'',u:''});again()}),el('p',0,'Files are saved in this browser only. Supported: Word .docx, PDF, images, CSV, and text. Word edits are saved in this browser; use Download .docx to export. For Google Docs, open it in Google Docs and download as .docx first.'));
+  section.append(btn('+ Link or file',()=>{list.push({n:'',u:''});again()}),el('p',0,'Work and files are saved on this device. To sync privately between devices, tap Sync and allow Google Drive access. Supported: Word .docx, PDF, images, CSV, and text. Word edits are saved with your synced file; use Download .docx to export. For Google Docs, download as .docx first.'));
   if(currentFile&&list.includes(currentFile))section.append(fileViewer(currentFile,keep));
   return [section];
 };
