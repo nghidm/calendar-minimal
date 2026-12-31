@@ -1140,6 +1140,20 @@ header{flex-wrap:wrap}#todo{flex:0 0 300px}#todo>button{margin-bottom:10px}
 .daynote textarea,#sheet .daynote{width:100%;min-height:260px;border:0!important;outline:0;background:transparent;color:var(--fg);font:18px var(--sans)}
 .view{width:min(520px,95vw);height:70vh}.view.full,.full{position:fixed!important;inset:env(safe-area-inset-top,0px) 0 0!important;width:100%!important;max-width:none!important;height:auto!important;max-height:none!important;margin:0!important;z-index:20;overflow:auto;background:var(--bg)}
 .view .doc{height:calc(100% - 50px);overflow:auto;margin-top:8px}.view img{width:100%;height:100%;object-fit:contain}.view canvas{display:block;width:100%;margin-bottom:8px;background:#fff}.view pre{white-space:pre-wrap}
+.filelinks{min-width:0}.fileviewer{display:flex;flex-direction:column;gap:6px;height:62vh;min-height:360px;max-height:760px;border:1px solid var(--line);border-radius:12px;padding:8px;margin:12px 0;overflow:hidden;background:var(--bg)}
+.filetools{display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:none}.filetools strong{flex:1;min-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.filetools button{margin:0!important}
+.filecontent{display:grid;grid-template-columns:minmax(130px,220px) minmax(0,1fr);gap:8px;flex:1;min-height:0}
+.filetoc,.filedoc{min-width:0;min-height:0;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:8px;background:color-mix(in srgb,var(--bg) 92%,var(--fg))}
+.filetoc:empty{display:none}.filecontent:has(.filetoc:empty){grid-template-columns:minmax(0,1fr)}
+.filetoc h4{margin:2px 0 8px}.filetoc p{font-size:12px;color:var(--mut)}
+.filetoc .tocitem{display:block;width:100%;height:auto!important;min-height:0!important;text-align:left;border:0!important;border-radius:4px!important;padding:5px 4px 5px calc(4px + var(--depth)*12px)!important;font-size:12px!important;white-space:normal}
+.filedoc{display:flex;flex-direction:column;align-items:center;gap:12px;background:#ddd}
+.filedoc .pdfpage{display:block;max-width:none;margin:0 auto;background:#fff;box-shadow:0 2px 8px #0003}
+.filedoc .filemedia{display:block;max-width:none;width:100%;height:auto;object-fit:contain}
+.filedoc pre.filemedia{align-self:stretch;white-space:pre-wrap;overflow-wrap:anywhere;font:16px/1.5 ui-monospace,monospace;background:var(--bg);padding:16px}
+.fileviewer:fullscreen,.fileviewer.filefull{position:fixed;inset:0;z-index:1000;width:100vw;height:100vh;max-height:none;margin:0;border:0;border-radius:0;padding:12px}
+.fileviewer:fullscreen .filecontent,.fileviewer.filefull .filecontent{grid-template-columns:minmax(180px,280px) minmax(0,1fr)}
+@media(max-width:700px){.filecontent{grid-template-columns:minmax(90px,32%) minmax(0,1fr)}.fileviewer{height:65vh;min-height:300px}.fileviewer:fullscreen .filecontent,.fileviewer.filefull .filecontent{grid-template-columns:minmax(90px,30%) minmax(0,1fr)}}
 .tools select,.tools input{font:13px var(--sans);max-width:110px}.tools input[type=color]{width:34px;height:30px;padding:0}
 .a4 [data-c]{background:#fff3a0;border-bottom:2px dotted #a8558a}
 .light{display:inline-block;width:14px;height:14px;border-radius:50%}
@@ -1178,29 +1192,92 @@ async function removeFile(id){
     tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error||new Error('Saved file could not be removed'));
   });
 }
-// files and links shown by name
-function showFile(m){const d=el('dialog','view'),ct=m.ct||'',body=el('div','doc'),src='/_blob/'+m.a;
-  d.append(btn('Full / small',()=>{d.classList.toggle('full')}),btn('Close',()=>d.close()),body);document.body.append(d);d.showModal();d.onclose=()=>d.remove();
-  // browsers won't run their own PDF viewer inside this page, so the pages are drawn here
-  body.append(el('p',0,'Opening…'));
+// Files preview inline below their links; PDFs also expose page navigation and outline.
+let currentFile=null;
+function showFile(m){currentFile=m;paint()}
+function fileViewer(m){
+  const box=el('section','fileviewer'),toolbar=el('div','filetools'),content=el('div','filecontent'),toc=el('aside','filetoc'),doc=el('div','filedoc'),status=el('span',0,'Opening…');
+  let zoom=1,pdf=null,pages=[],baseScale=1;
+  const pageLabel=el('span',0,'');
+  const close=btn('Close preview',()=>{currentFile=null;paint()});
+  const full=btn('Full screen',async()=>{
+    try{
+      if(document.fullscreenElement){await document.exitFullscreen();return}
+      await box.requestFullscreen();
+    }catch{
+      box.classList.toggle('filefull');
+      full.textContent=box.classList.contains('filefull')?'Exit full screen':'Full screen';
+    }
+  });
+  const updatePage=()=>{
+    if(!pdf)return;
+    const r=doc.getBoundingClientRect();
+    const visible=pages.findIndex(p=>{const b=p.getBoundingClientRect();return b.bottom>r.top+30});
+    pageLabel.textContent=`Page ${Math.max(1,visible+1)} of ${pdf.numPages}`;
+  };
+  const redraw=async()=>{
+    doc.replaceChildren(status);pages=[];
+    if(!pdf)return;
+    const first=await pdf.getPage(1),natural=first.getViewport({scale:1});
+    baseScale=Math.min(1.4,Math.max(.35,(doc.clientWidth-32)/natural.width));
+    for(let n=1;n<=pdf.numPages&&box.isConnected;n++){
+      const page=await pdf.getPage(n),viewport=page.getViewport({scale:baseScale*zoom}),canvas=el('canvas','pdfpage'),ctx=canvas.getContext('2d'),ratio=Math.min(2,devicePixelRatio||1);
+      canvas.width=Math.ceil(viewport.width*ratio);canvas.height=Math.ceil(viewport.height*ratio);
+      canvas.style.width=viewport.width+'px';canvas.style.height=viewport.height+'px';
+      canvas.dataset.page=String(n);pages.push(canvas);doc.append(canvas);
+      await page.render({canvasContext:ctx,viewport,transform:ratio===1?null:[ratio,0,0,ratio,0,0]}).promise;
+    }
+    updatePage();
+  };
+  const zoomBy=delta=>{
+    zoom=Math.min(3,Math.max(.5,Math.round((zoom+delta)*10)/10));
+    if(pdf)redraw();
+    else{const media=doc.querySelector('.filemedia');if(media){if(media.tagName==='IMG')media.style.width=(100*zoom)+'%';else media.style.fontSize=(16*zoom)+'px'}}
+  };
+  toolbar.append(el('strong',0,m.n||'Document'),btn('−',()=>zoomBy(-.1)),el('span',0,'Zoom'),btn('+',()=>zoomBy(.1)),pageLabel,full,close,status);
+  content.append(toc,doc);box.append(toolbar,content);
+  doc.addEventListener('scroll',updatePage);
+  box.onfullscreenchange=()=>{if(document.fullscreenElement===box)full.textContent='Exit full screen';else if(!box.classList.contains('filefull'))full.textContent='Full screen';if(pdf)redraw()};
   (async()=>{
-    let file;
-    if(m.store==='local')file=await readFile(m.a);
-    else{const res=await fetch(src);if(!res.ok)throw new Error('file '+res.status);file=await res.blob()}
-    const url=URL.createObjectURL(file);d.onclose=()=>{URL.revokeObjectURL(url);d.remove()};
-    if(ct.startsWith('image/')){const i=el('img');i.src=url;body.replaceChildren(i);return}
-    if(!ct.includes('pdf')){body.replaceChildren(el('pre',0,await file.text()));return}
-    const pdf=await pdfjsLib.getDocument({data:await file.arrayBuffer(),isEvalSupported:false}).promise;body.replaceChildren();
-    for(let n=1;n<=pdf.numPages&&d.isConnected;n++){const page=await pdf.getPage(n),view=page.getViewport({scale:2}),c=el('canvas');c.width=view.width;c.height=view.height;body.append(c);await page.render({canvasContext:c.getContext('2d'),viewport:view}).promise}
-  })().catch(e=>body.replaceChildren(el('p',0,"Couldn't open this file ("+e.message+").")));
+    const file=m.store==='local'?await readFile(m.a):await (async()=>{const res=await fetch('/_blob/'+m.a);if(!res.ok)throw new Error('file '+res.status);return res.blob()})();
+    status.textContent='';
+    if((m.ct||'').startsWith('image/')){
+      const image=el('img','filemedia');image.src=URL.createObjectURL(file);image.alt=m.n||'Uploaded image';doc.append(image);
+    }else if((m.ct||'').includes('pdf')){
+      pdf=await pdfjsLib.getDocument({data:await file.arrayBuffer(),isEvalSupported:false}).promise;
+      pageLabel.textContent=`Page 1 of ${pdf.numPages}`;
+      const outline=await pdf.getOutline();
+      if(outline?.length){
+        toc.append(el('h4',0,'Contents'));
+        const appendOutline=async(items,parent,depth=0)=>{
+          for(const entry of items){
+            const target=typeof entry.dest==='string'?await pdf.getDestination(entry.dest):entry.dest;
+            const ref=Array.isArray(target)?target[0]:null;
+            const p=ref?await pdf.getPageIndex(ref):0;
+            const item=btn(entry.title||'Untitled',()=>pages[p]?.scrollIntoView({behavior:'smooth',block:'start'}));
+            item.classList.add('tocitem');item.style.setProperty('--depth',depth);parent.append(item);
+            if(entry.items?.length)await appendOutline(entry.items,parent,depth+1);
+          }
+        };
+        await appendOutline(outline,toc);
+      }else toc.append(el('p',0,'No table of contents in this PDF.'));
+      await redraw();
+    }else{
+      const pre=el('pre','filemedia');pre.textContent=await file.text();doc.append(pre);
+    }
+  })().catch(e=>{status.textContent='';doc.replaceChildren(el('p',0,"Couldn't open this file ("+e.message+")."))});
+  return box;
 }
 links=(list,keep)=>{
   const again=()=>{keep();paint()};
-  return [...list.map((m,k)=>{const l=el('div','item'),ok=/^https:\/\//.test(m.u)||m.a;
+  const section=el('section','filelinks');section.append(...list.map((m,k)=>{const l=el('div','item'),ok=/^https:\/\//.test(m.u)||m.a;
     if(ok&&m.n&&!m.edit){let a;if(m.a)a=btn('📄 '+m.n,()=>showFile(m));else{a=el('a',0,m.n+' ↗');a.href=m.u;a.target='_blank';a.rel='noopener'}l.append(a,btn('✎',()=>{m.edit=true;paint()}))}
     else{l.append(input(m.n,v=>{m.n=v;keep()},'text','Name'));if(!m.a)l.append(input(m.u,v=>{m.u=v;keep()},'url','https://link'));l.append(btn('Done',()=>{m.edit=false;document.activeElement.blur();again()}));
       {const f=el('input');f.type='file';f.accept='.pdf,.csv,.txt,.md,image/*';f.setAttribute('aria-label','Upload a PDF, image, CSV, or text file');f.onchange=async()=>{const file=f.files[0];if(!file)return;try{if(assets){const r=await assets.upload(file);m.a=r.id;m.ct=r.contentType;m.store='hosted'}else{m.a=await storeFile(file);m.ct=file.type||'application/octet-stream';m.store='local'}m.n=m.n||file.name;m.edit=false;f.blur();again()}catch(e){alertLine('Upload failed: '+e.message)}};l.append(f)}}
-    l.append(xbtn(()=>{if(m.store==='local')removeFile(m.a).catch(e=>alertLine('File could not be removed: '+e.message));list.splice(k,1);again()}));return l}),btn('+ Link or file',()=>{list.push({n:'',u:''});again()}),el('p',0,'Files are saved in this browser only. Supported: PDF, images, CSV, and text. For Word, PowerPoint, or Excel, paste a Google Drive link.')];
+    l.append(xbtn(()=>{if(currentFile===m)currentFile=null;if(m.store==='local')removeFile(m.a).catch(e=>alertLine('File could not be removed: '+e.message));list.splice(k,1);again()}));return l}));
+  section.append(btn('+ Link or file',()=>{list.push({n:'',u:''});again()}),el('p',0,'Files are saved in this browser only. Supported: PDF, images, CSV, and text. For Word, PowerPoint, or Excel, paste a Google Drive link.'));
+  if(currentFile&&list.includes(currentFile))section.append(fileViewer(currentFile));
+  return [section];
 };
 // rich editor for both Minutes and Note
 let doc_='minutes',wide=false;
