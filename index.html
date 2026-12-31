@@ -1315,14 +1315,17 @@ function readLocalCollections(){
   return collections;
 }
 function mergeCollections(local,remote){
-  const result={},now=Date.now();let sequence=0;
+  const result={},now=Date.now();
+  let sequence=0;
+  const remoteMax=Math.max(0,...Object.values(remote).flatMap(rows=>Object.values(rows||{}).map(row=>Number(row?._syncAt)||0)));
   for(const name of new Set([...Object.keys(local),...Object.keys(remote)])){
     const rows={};
     for(const id of new Set([...Object.keys(local[name]||{}),...Object.keys(remote[name]||{})])){
       const a=local[name]?.[id],b=remote[name]?.[id];
       if(!a){rows[id]=b;continue}
-      if(!b){rows[id]={...a,_syncAt:a._syncAt||now+(sequence++)};continue}
-      const at=Number(a._syncAt)||0,bt=Number(b._syncAt)||0;
+      const localTime=Number(a._syncAt)||Math.max(now,remoteMax+1)+(sequence++);
+      if(!b){rows[id]={...a,_syncAt:localTime};continue}
+      const at=localTime,bt=Number(b._syncAt)||0;
       rows[id]=at>bt?{...a,_syncAt:at}:{...b,_syncAt:bt};
     }
     result[name]=rows;
